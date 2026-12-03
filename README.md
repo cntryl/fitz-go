@@ -420,3 +420,5 @@ classification, not a guarantee of automatic retries or exactly-once processing.
 ### Commit-time persistence (breaking change)
 
 KV BEGIN selects scope and access mode only. Call `tx.Commit(ctx, fitz.KVDurabilitySync)` or `fitz.KVDurabilityBuffered` explicitly. Stream COMMIT continues to require `fitz.StreamCommitSync` or `fitz.StreamCommitBuffered`. Sync waits for the broker storage boundary (local synced WAL or cloud acknowledgement); Buffered uses buffered local WAL or CloudAsync. Queue remains best effort. Old KV BEGIN/COMMIT frames are unsupported.
+
+See the [workload identity example](examples/workload-identity/README.md) for AWS, Entra, Google Cloud, and Kubernetes.
