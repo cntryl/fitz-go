@@ -4,6 +4,8 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -12,6 +14,78 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestShouldMatchEmptyStreamCursorsAcrossSelectors(t *testing.T) {
+	data, err := os.ReadFile("../docs/clients/spec/stream-read-conformance.json")
+	require.NoError(t, err)
+	var spec struct {
+		Selectors []struct {
+			Selector string `json:"selector"`
+			Axis     string `json:"axis"`
+		} `json:"selectors"`
+		EmptyPages struct {
+			Cases []struct {
+				Axis               string  `json:"axis"`
+				FromOffset         uint64  `json:"fromOffset"`
+				LastResourceOffset uint64  `json:"lastResourceOffset"`
+				LastAreaOffset     *uint64 `json:"lastAreaOffset"`
+				LastRealmOffset    *uint64 `json:"lastRealmOffset"`
+				LastGlobalOffset   *uint64 `json:"lastGlobalOffset"`
+			} `json:"cases"`
+		} `json:"emptyPages"`
+	}
+	require.NoError(t, json.Unmarshal(data, &spec))
+	fixture.RunWithBothTransports(t, func(t *testing.T, transport fixture.TransportType) {
+		f := fixture.NewTestFixture(t, transport)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		f.ConnectOrFail(ctx)
+		for _, selector := range spec.Selectors {
+			for _, expected := range spec.EmptyPages.Cases {
+				if expected.Axis != selector.Axis {
+					continue
+				}
+				page, err := f.Client().Stream().ReadPage(ctx, selector.Selector, expected.FromOffset, 0)
+				require.NoError(t, err)
+				assert.Empty(t, page.Items)
+				cursor := page.Cursor
+				assert.Equal(t, expected.LastResourceOffset, cursor.LastResourceOffset)
+				assert.Equal(t, expected.LastAreaOffset, cursor.LastAreaOffset)
+				assert.Equal(t, expected.LastRealmOffset, cursor.LastRealmOffset)
+				assert.Equal(t, expected.LastGlobalOffset, cursor.LastGlobalOffset)
+				continuation := selector.Axis == "global" && cursor.HasMore
+				assert.Equal(t, continuation, cursor.CursorFingerprint != nil)
+				assert.Equal(t, continuation, cursor.CapturedWatermark != nil)
+			}
+		}
+	})
+}
+
+func TestShouldReadTheFirstCommitAfterFollowingAnEmptyStream(t *testing.T) {
+	fixture.RunWithBothTransports(t, func(t *testing.T, transport fixture.TransportType) {
+		f := fixture.NewTestFixture(t, transport)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		f.ConnectOrFail(ctx)
+		stream := f.Client().Stream()
+		route := f.UniqueRoute("stream")
+		page, err := stream.ReadPage(ctx, route, 0, 1)
+		require.NoError(t, err)
+		require.Empty(t, page.Items)
+		require.Nil(t, page.Cursor.LastAreaOffset)
+		follow, err := stream.ReadWhenCommitted(ctx, route, 0, 1)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, follow.Close()) }()
+		session, err := stream.Begin(ctx, route)
+		require.NoError(t, err)
+		_, err = session.Append(ctx, 0, []byte("first"))
+		require.NoError(t, err)
+		require.NoError(t, session.Commit(ctx, fitz.StreamCommitSync))
+		require.True(t, follow.Next(), "first event: %v", follow.Err())
+		require.Len(t, follow.Value(), 1)
+		assert.Equal(t, uint64(0), follow.Value()[0].Offset)
+	})
+}
 
 func TestShouldAppendRecordsGivenValidSessionWhenAppendCalled(t *testing.T) {
 	fixture.RunWithBothTransports(t, func(t *testing.T, transport fixture.TransportType) {

@@ -224,7 +224,10 @@ func (c *streamClient) Read(ctx context.Context, route string, fromOffset uint64
 
 // ReadPage returns a page containing events and filtered markers.
 func (c *streamClient) ReadPage(ctx context.Context, route string, fromOffset uint64, limit uint64, opts ...StreamReadOption) (*StreamReadPage, error) {
-	config := applyStreamReadOptions(opts)
+	return c.readPage(ctx, route, fromOffset, limit, applyStreamReadOptions(opts))
+}
+
+func (c *streamClient) readPage(ctx context.Context, route string, fromOffset uint64, limit uint64, config *internalstream.StreamReadOptions) (*StreamReadPage, error) {
 	page, err := c.inner.ReadPage(ctx, route, fromOffset, limit, config)
 	if err != nil || page == nil {
 		return nil, err
@@ -276,7 +279,7 @@ func (c *streamClient) ReadWhenCommitted(ctx context.Context, route string, from
 		batchSize = 1
 	}
 	offset := fromOffset
-	var cursorFingerprint, capturedWatermark *uint64
+	config := applyStreamReadOptions(opts)
 	return startManagedPollingIterator(ctx,
 		func(helperCtx context.Context, wake func()) (func(), <-chan error, error) {
 			subscription, err := c.Subscribe(helperCtx, route, func(context.Context, StreamCommitNotification) error { wake(); return nil })
@@ -286,39 +289,46 @@ func (c *streamClient) ReadWhenCommitted(ctx context.Context, route string, from
 			return subscription.Unsubscribe, subscription.Completion(), nil
 		},
 		func(helperCtx context.Context) (managedPollResult[[]StreamRecord], error) {
-			pollOptions := append([]StreamReadOption{}, opts...)
-			if cursorFingerprint != nil && capturedWatermark != nil {
-				pollOptions = append(pollOptions, WithStreamCursor(*cursorFingerprint, *capturedWatermark))
-			}
-			page, err := c.ReadPage(helperCtx, route, offset, batchSize, pollOptions...)
+			page, err := c.readPage(helperCtx, route, offset, batchSize, config)
 			if err != nil || page == nil {
 				return managedPollResult[[]StreamRecord]{}, err
 			}
 			records := streamRecordsFromPage(page)
 			offset = streamNextOffset(route, offset, page.Cursor)
-			cursorFingerprint = page.Cursor.CursorFingerprint
-			capturedWatermark = page.Cursor.CapturedWatermark
+			// The caller's cursor applies only to the initial READ. A caught-up
+			// page ends that snapshot, even on brokers that echo the old cursor.
+			config.CursorFingerprint, config.CapturedWatermark = nil, nil
+			if page.Cursor.HasMore && page.Cursor.CursorFingerprint != nil && page.Cursor.CapturedWatermark != nil {
+				config.CursorFingerprint = page.Cursor.CursorFingerprint
+				config.CapturedWatermark = page.Cursor.CapturedWatermark
+			}
 			return managedPollResult[[]StreamRecord]{value: records, emit: len(records) > 0, pollAgain: page.Cursor.HasMore}, nil
 		})
 }
 
 func streamNextOffset(route string, currentOffset uint64, cursor StreamReadCursor) uint64 {
 	scope, err := types.ClassifyStreamSelector(route)
-	if err == nil {
-		if scope == types.StreamScopeGlobal {
-			if cursor.LastGlobalOffset == nil {
-				return currentOffset
-			}
-			return *cursor.LastGlobalOffset + 1
-		}
-		if scope == types.StreamScopeRealm && cursor.LastRealmOffset != nil {
-			return *cursor.LastRealmOffset + 1
-		}
-		if scope == types.StreamScopeArea && cursor.LastAreaOffset != nil {
-			return *cursor.LastAreaOffset + 1
+	if err != nil {
+		return currentOffset
+	}
+	var last *uint64
+	switch scope {
+	case types.StreamScopeGlobal:
+		last = cursor.LastGlobalOffset
+	case types.StreamScopeRealm:
+		last = cursor.LastRealmOffset
+	case types.StreamScopeArea:
+		last = cursor.LastAreaOffset
+	case types.StreamScopeResource:
+		// An empty page can echo offset zero without examining any record.
+		if cursor.LastAreaOffset != nil {
+			last = &cursor.LastResourceOffset
 		}
 	}
-	return cursor.LastResourceOffset + 1
+	if last == nil {
+		return currentOffset
+	}
+	return *last + 1
 }
 
 func streamRecordsFromPage(page *StreamReadPage) []StreamRecord {
