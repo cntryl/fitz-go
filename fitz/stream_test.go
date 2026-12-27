@@ -37,15 +37,22 @@ func TestShouldRetainOffsetGivenAnEmptyStreamPage(t *testing.T) {
 	data, err := os.ReadFile("../docs/clients/spec/stream-read-conformance.json")
 	require.NoError(t, err)
 	var fixture struct {
-		Version    int
-		Selectors  []struct{ Selector, Axis string }
+		Version   int `json:"version"`
+		Selectors []struct {
+			Selector string `json:"selector"`
+			Axis     string `json:"axis"`
+		} `json:"selectors"`
 		EmptyPages struct {
 			Cases []struct {
-				Axis                   string
-				FromOffset, NextOffset uint64
-				StreamReadCursor
-			}
-		}
+				Axis               string  `json:"axis"`
+				FromOffset         uint64  `json:"fromOffset"`
+				NextOffset         uint64  `json:"nextOffset"`
+				LastResourceOffset uint64  `json:"lastResourceOffset"`
+				LastAreaOffset     *uint64 `json:"lastAreaOffset"`
+				LastRealmOffset    *uint64 `json:"lastRealmOffset"`
+				LastGlobalOffset   *uint64 `json:"lastGlobalOffset"`
+			} `json:"cases"`
+		} `json:"emptyPages"`
 	}
 	require.NoError(t, json.Unmarshal(data, &fixture))
 	require.Equal(t, 2, fixture.Version)
@@ -53,7 +60,13 @@ func TestShouldRetainOffsetGivenAnEmptyStreamPage(t *testing.T) {
 		t.Run(selector.Selector, func(t *testing.T) {
 			for _, page := range fixture.EmptyPages.Cases {
 				if page.Axis == selector.Axis {
-					assert.Equal(t, page.NextOffset, streamNextOffset(selector.Selector, page.FromOffset, page.StreamReadCursor))
+					cursor := StreamReadCursor{
+						LastResourceOffset: page.LastResourceOffset,
+						LastAreaOffset:     page.LastAreaOffset,
+						LastRealmOffset:    page.LastRealmOffset,
+						LastGlobalOffset:   page.LastGlobalOffset,
+					}
+					assert.Equal(t, page.NextOffset, streamNextOffset(selector.Selector, page.FromOffset, cursor))
 				}
 			}
 		})
@@ -68,6 +81,7 @@ func TestShouldAdvancePastTheFirstEventOrFilteredMarker(t *testing.T) {
 
 type followPages struct {
 	internalstream.Client
+
 	wake  internalstream.CommitHandler
 	reads chan internalstream.StreamReadOptions
 }
@@ -102,7 +116,7 @@ func TestShouldDropTheInitialCursorAfterTheLastPageEvenWithAnOlderBroker(t *test
 	stream := &streamClient{inner: pages}
 	follow, err := stream.ReadWhenCommitted(ctx, "stream://**", 0, 1, WithStreamCursor(7, 1), WithStreamMaxBytes(100))
 	require.NoError(t, err)
-	defer follow.Close()
+	defer func() { assert.NoError(t, follow.Close()) }()
 	read := func() internalstream.StreamReadOptions {
 		select {
 		case options := <-pages.reads:

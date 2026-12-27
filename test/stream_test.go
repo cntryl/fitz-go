@@ -19,14 +19,20 @@ func TestShouldMatchEmptyStreamCursorsAcrossSelectors(t *testing.T) {
 	data, err := os.ReadFile("../docs/clients/spec/stream-read-conformance.json")
 	require.NoError(t, err)
 	var spec struct {
-		Selectors  []struct{ Selector, Axis string }
+		Selectors []struct {
+			Selector string `json:"selector"`
+			Axis     string `json:"axis"`
+		} `json:"selectors"`
 		EmptyPages struct {
 			Cases []struct {
-				Axis       string
-				FromOffset uint64
-				fitz.StreamReadCursor
-			}
-		}
+				Axis               string  `json:"axis"`
+				FromOffset         uint64  `json:"fromOffset"`
+				LastResourceOffset uint64  `json:"lastResourceOffset"`
+				LastAreaOffset     *uint64 `json:"lastAreaOffset"`
+				LastRealmOffset    *uint64 `json:"lastRealmOffset"`
+				LastGlobalOffset   *uint64 `json:"lastGlobalOffset"`
+			} `json:"cases"`
+		} `json:"emptyPages"`
 	}
 	require.NoError(t, json.Unmarshal(data, &spec))
 	fixture.RunWithBothTransports(t, func(t *testing.T, transport fixture.TransportType) {
@@ -69,7 +75,7 @@ func TestShouldReadTheFirstCommitAfterFollowingAnEmptyStream(t *testing.T) {
 		require.Nil(t, page.Cursor.LastAreaOffset)
 		follow, err := stream.ReadWhenCommitted(ctx, route, 0, 1)
 		require.NoError(t, err)
-		defer follow.Close()
+		defer func() { assert.NoError(t, follow.Close()) }()
 		session, err := stream.Begin(ctx, route)
 		require.NoError(t, err)
 		_, err = session.Append(ctx, 0, []byte("first"))
