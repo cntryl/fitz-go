@@ -20,12 +20,12 @@ func runGlobalFilteredReplay(t *testing.T) (Verdict, []string, error) {
 	stream := f.Client().Stream()
 	initial, err := stream.ReadPage(ctx, "stream://**", 0, 1)
 	if err != nil {
-		return VerdictFail, nil, fmt.Errorf("read initial global watermark: %w", err)
+		return VerdictFail, nil, fmt.Errorf("read initial global cursor: %w", err)
 	}
-	if initial.Cursor.CapturedWatermark == nil {
-		return VerdictFail, nil, fmt.Errorf("initial global watermark is missing")
+	var next uint64
+	if initial.Cursor.LastGlobalOffset != nil {
+		next = *initial.Cursor.LastGlobalOffset + 1
 	}
-	next := *initial.Cursor.CapturedWatermark
 	firstRoute := uniqueRoute("stream")
 	secondRoute := strings.Replace(firstRoute, "stream://conformance/", "stream://other-realm/", 1)
 	discriminator := "match-" + firstRoute
